@@ -6,6 +6,7 @@ import type {
   TextFlowDirection,
   TextOutline,
 } from '@genoffice/docx-engine'
+import type { NoteColumns } from './note-columns'
 
 /** one placeable line of a block; `lead` marks ink-less space a float pushed the
  *  sole line past: the page bottom swallows it without a fit check */
@@ -54,6 +55,8 @@ export interface BlockBox {
   docxIndex?: number
   /** owning section index (filled by assignSections) */
   section?: number
+  /** section-break paragraphs inserted this session (no docxIndex yet) right before this block */
+  unsavedSectBreaksBefore?: number
   /** horizontal margin/padding/border total read while measuring (vertical-text
    *  blocks: their writing-mode decoration would remap those margins later) */
   inlineExtraPx?: number
@@ -113,6 +116,11 @@ export interface BlockBox {
   floatPicture?: true
   /** painted offset of a floatPicture's box below its measured slot (px) */
   anchorDyPx?: number
+  /** the block paints off its flow slot (data-anchor-dy): the preview keeps
+   *  its boxes on the page its slot lands on (PageCut.anchored) */
+  anchorShifted?: true
+  /** applied page-relative shift taken out of `top` (the DOM box sits at top + shiftAppliedPx) */
+  shiftAppliedPx?: number
   /** in-block line boundaries (relative to block top, ascending, each = a line's starting Y): used to split page-crossing blocks by line */
   lineOffsets?: number[]
   /** min lines kept on each side of a split (widow/orphan control): paragraphs 2, table rows 1 (default) */
@@ -158,6 +166,9 @@ export interface BlockBox {
   /** BlockPlan.forcedLeadSpacePt (px): the space before an explicit break of
    *  this block keeps at the page top */
   forcedLeadSpacePx?: number
+  /** BlockPlan.sectionLeadSpacePt (px): what the first paragraph of a forced
+   *  section start keeps of its collapsed margin at the page top */
+  sectionLeadSpacePx?: number
   /** forcedLeadSpacePx folded into spaceBeforePx (foldForcedLeadSpaceBefore):
    *  the margin the lead's DOM shows below the gap */
   leadMtPx?: number
@@ -174,7 +185,7 @@ export interface BlockBox {
   /** per-reference reservations at their marker offsets (same in-block space
    *  as lineBoxes): a split paragraph charges each note on the page holding
    *  its reference line. Absent = the whole reservation rides the last line. */
-  noteBands?: Array<{ offset: number; height: number }>
+  noteBands?: NoteBand[]
   /** break-only paragraph (page-break field, no other content): single line's height, drives absorb-vs-blank-page placement */
   breakOnlyLineH?: number
   /** ink height of the block's sole line when it exceeds the column capacity
@@ -198,7 +209,7 @@ export interface BlockBox {
    */
   tableRows?: TableRowBox[]
 
-  /** virtual endnotes-area block (appended by appendEndnotesBlock; no DOM/docxIndex) */
+  /** endnotes: the virtual end-of-document area (appendEndnotesBlock; no DOM/docxIndex), or one row at a section's end */
   isEndnotes?: boolean
 
   /** virtual trailing block reserving pages for overflowing floating boxes (appendFloatSpillBlock) */
@@ -511,6 +522,25 @@ export interface SliceOutputs {
   lineRequests?: Set<BlockBox>
   /** the slicing before parity blanks were inserted (what a resumed pass builds on) */
   preParity?: PageSlice[]
+  /**
+   * input: height a column gives up to its page's footnote area beyond the notes
+   * charged in the column itself, by page start and column (noteReserveKey). Set
+   * on pages of text columns under a footnote area in columns (pagination-note-columns).
+   */
+  noteReserve?: Map<number, number>
+  /**
+   * input: called as a page opens at `y` of the flow, in front of `block` (the
+   * block being placed; `first`: the run's first page). Footnote areas in columns
+   * charge the notes after it as continuing this page. `shiftPx`: what the notes the
+   * page opens with cost beyond what their lines already carry; `withNotes`: it
+   * opens with notes, so it has a separator whatever their lines carry.
+   */
+  notePage?: (
+    block: BlockBox | undefined,
+    y: number,
+    section: number,
+    first: boolean,
+  ) => { shiftPx: number; withNotes: boolean }
 }
 
 export interface ColWrapTable {
@@ -584,8 +614,14 @@ export interface ColumnBlockPlacement {
   charSpacePt?: number
   /** single-byte half of charSpacePt under balanceSingleByteDoubleByteWidth */
   charSpaceSbPt?: number
+  /** owning section's character-cell pitch (pt, snapToChars) */
+  charCellPt?: number
+  /** owning section's w:adjustRightInd share (pt, sectionRightIndentPt) */
+  rightIndentPt?: number
   dx: number
   dy: number
+  /** the part of dx owed to w:mirrorIndents: the export sheets, which place pages themselves, apply it alone */
+  mirrorDx?: number
   /** left edge of the block's page on the shared paper (--page-cx): pages narrower
    *  than the paper are centered; separate from dx so page-relative anchors can
    *  undo the column shift alone */
@@ -619,6 +655,10 @@ export interface VerticalBlockSpec {
   marginBottomPx: number
   /** page-leading block keeps its space-before (it sets the flow start like a horizontal page) */
   firstOnPage: boolean
+  /** an upright table: its measured height, which it gives back to the flow */
+  table?: { heightPx: number }
+  /** the block starts beside an upright table: its lines begin this far in */
+  insetPx?: number
 }
 
 export interface MeasuredContent {
@@ -648,14 +688,33 @@ export interface FloatBox {
   noSpill?: boolean
 }
 
+/** one footnote reference's reservation inside its block */
+export interface NoteBand {
+  offset: number
+  /** px charged with the reference's line: the note's own height, or what it adds
+   *  to a footnote area laid out in columns (pagination-note-columns) */
+  height: number
+  /** the note's line boxes, on pages whose footnote area can have columns */
+  lines?: readonly number[]
+  /** table blocks: the row holding the reference */
+  row?: number
+}
+
 /** Page-bottom footnote entry (number/text/estimated height): shared by canvas page gaps and the pagination preview */
+/** class of an endnote row drawn in the flow at a section's end (editor/section-endnotes.ts) */
+export const SECT_NOTE_CLASS = 'page-sect-note'
+
 export interface PageNoteItem {
   no: number
+  /** w:numFmt of the note's section; absent = the kind's document format */
+  fmt?: string
   id: string
   text: string
   /** note body has no self-reference mark run: Word draws the entry without a numeral */
   noRefMark?: true
   height: number
+  /** the columns the note's section lays a footnote area out in; a page takes its first note's */
+  cols?: NoteColumns
   /** resolved note-style line height (px): the renderers set it inline so the entry's line boxes match the reservation model */
   lineHeightPx?: number
   /** resolved note-style base font size (pt) */
@@ -721,7 +780,7 @@ export interface BlockMeta {
   footnoteExtraPx?: number
   /** per-reference reservation heights in run order (matched to the block's
    *  marker elements so a split paragraph charges each note at its line) */
-  footnoteBands?: Array<{ heightPx: number }>
+  footnoteBands?: Array<{ heightPx: number; lines?: readonly number[] }>
 }
 
 export type BlockMetaOf = (docxIndex: number) => BlockMeta | undefined

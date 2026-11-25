@@ -72,6 +72,7 @@ import { IconNotes, IconPlayBoxed } from './components/icons'
 import { PresenterView } from './components/PresenterView'
 import { CustomShowDialog } from './components/CustomShowDialog'
 import { PrintDialog } from './components/PrintDialog'
+import { ExportVideoDialog } from './components/ExportVideoDialog'
 import { FindReplaceDialog } from './components/FindReplaceDialog'
 import { formatClock, type CustomShow } from './slideshow-utils'
 import { ContextMenu } from './components/ContextMenu'
@@ -141,6 +142,7 @@ import { createPreviewTracker, type EditPointsCommit } from './edit-points-actio
 import { FIT_WIDTH } from './app-constants'
 import { StageRuler } from './components/StageRuler'
 import { formatRulerValue, type RulerUnit } from './ruler-ticks'
+import { useMeasurementUnit } from './measurement-unit'
 import * as fileActions from './file-actions'
 import * as clipboardActions from './clipboard-actions'
 import * as insertActions from './insert-actions'
@@ -788,8 +790,8 @@ export function App() {
   }, [slide?.widthPx, slide?.heightPx])
 
   // ── Stage rulers (PowerPoint-style fixed chrome outside the zoomed canvas) ──
-  /** ruler unit follows the UI language: imperial for English, metric elsewhere */
-  const rulerUnit: RulerUnit = lang === 'en' ? 'in' : 'cm'
+  /** ruler unit: the app-wide measurement unit (Settings ▸ General) */
+  const rulerUnit: RulerUnit = useMeasurementUnit()
   /** where slide coordinate 0 falls, in px relative to the stage viewport
    * (= ruler-local px, since each ruler strip is flush with .stage-wrap) */
   const [rulerOrigin, setRulerOrigin] = useState<{ x: number; y: number } | null>(null)
@@ -1022,7 +1024,8 @@ export function App() {
     const tick = () => {
       if (saving || editing || editingCell || mouseDownRef.current) return
       void window.slidesApi.isDirty().then((d) => {
-        if (!d || saving) return
+        // notes typed into the pane reach the deck only when flushed, which save() does first
+        if ((!d && !notesDraftRef.current) || saving) return
         saving = true
         void save(true).finally(() => {
           saving = false
@@ -1044,6 +1047,7 @@ export function App() {
     [],
   )
   const exportPdf = useCallback(() => void fileActions.exportPdf(ctxRef.current), [])
+  const [videoDlgOpen, setVideoDlgOpen] = useState(false)
 
   // Headless export mode (--headless-export): this renderer lives in a hidden
   // window whose only job is to run the File menu's PDF export against a path
@@ -2354,6 +2358,7 @@ export function App() {
       else if (cmd === 'export-pdf') void exportPdf()
       else if (cmd === 'export-images') void exportImages('png')
       else if (cmd === 'export-images-jpg') void exportImages('jpg')
+      else if (cmd === 'export-video') setVideoDlgOpen(true)
       else if (cmd === 'print') setPrintDlgOpen(true)
       // Through the preview path so the zoom pivots on the viewport center, not the scroll origin
       else if (cmd === 'zoom-in') previewZoom(nextPreset)
@@ -3317,6 +3322,7 @@ export function App() {
         onPrint={() => setPrintDlgOpen(true)}
         onExportImages={() => void exportImages('png')}
         onExportImagesJpg={() => void exportImages('jpg')}
+        onExportVideo={() => setVideoDlgOpen(true)}
         onFormat={onFormat}
         zoom={zoom}
         onZoom={previewZoom}
@@ -4673,6 +4679,16 @@ export function App() {
             setDirty(true)
           }}
           onClose={() => setFindOpen(false)}
+        />
+      )}
+
+      {videoDlgOpen && (
+        <ExportVideoDialog
+          slideCount={slides.length}
+          run={(opts, onProgress, signal) =>
+            fileActions.exportVideoFile(ctxRef.current, opts, onProgress, signal)
+          }
+          onClose={() => setVideoDlgOpen(false)}
         />
       )}
 

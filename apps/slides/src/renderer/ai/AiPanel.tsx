@@ -5,6 +5,7 @@ import {
   type AiModelPickerBridge,
   AiSkillChips,
   AiSkillsMenu,
+  useImeEnterGuard,
 } from '@genoffice/ui'
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import {
@@ -72,6 +73,7 @@ import {
   type AiTokenUsageView,
 } from '@genoffice/ui'
 import { GensparkMark } from '../components/icons'
+import { showToast } from '../components/toast-bus'
 import sendEnterOn from '../assets/send-enter-on.png'
 import sendEnterOff from '../assets/send-enter-off.png'
 import sendStop from '../assets/send-stop.png'
@@ -399,6 +401,7 @@ export function AiPanel({
   >([])
   const logRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const ime = useImeEnterGuard()
   /** Stop following once the user scrolls up; re-attach when near the bottom */
   const stickToBottomRef = useRef(true)
   /** Current chat's projectId/chatId, set after resolve succeeds */
@@ -443,6 +446,23 @@ export function AiPanel({
       window.removeEventListener('focus', refresh)
     }
   }, [])
+
+  // A browser-approved Genspark login landed (from this panel's sign-in button
+  // or any other surface): confirm it where the user is and retire the inline
+  // sign-in buttons — nothing else in an editor view changes visibly on login.
+  useEffect(
+    () =>
+      window.slidesApi?.onGskLoginLanded?.(() => {
+        gskLoggedInRef.current = true
+        setChat((prev) =>
+          prev.some((e) => e.loginRequired)
+            ? prev.map((e) => (e.loginRequired ? { ...e, loginRequired: false } : e))
+            : prev,
+        )
+        showToast(tGlobal('aiGskLoginOk'), 'success')
+      }),
+    [],
+  )
   const imagesRef = useRef(images)
   imagesRef.current = images
   const attachedSkillsRef = useRef(attachedSkills)
@@ -2395,9 +2415,12 @@ export function AiPanel({
                 inputEditedSinceRunRef.current = true
                 setInput(e.target.value)
               }}
+              onCompositionStart={ime.handleCompositionStart}
+              onCompositionEnd={ime.handleCompositionEnd}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
+                  if (ime.isImeConfirm(e.nativeEvent)) return
                   if (busy) enqueueDraft()
                   else run()
                 } else if (e.key === 'Escape' && busy) {

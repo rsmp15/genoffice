@@ -1,3 +1,5 @@
+import { SEG_BREAKABLE_RE } from '../text-layout/script-rules'
+import { dropCapGapOf, dropCapLinesOf } from './drop-cap'
 import { Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
@@ -32,6 +34,17 @@ const alignRange = rangeSlot()
 
 export const searchPluginKey = new PluginKey<DecorationSet>('docSearch')
 
+const hasKeptHits = (set: DecorationSet | undefined): boolean =>
+  !!set &&
+  set !== DecorationSet.empty &&
+  set.find(undefined, undefined, (spec) => spec.kept === true).length > 0
+
+function dropKeptHits(view: EditorView): boolean {
+  if (hasKeptHits(searchPluginKey.getState(view.state)))
+    view.dispatch(view.state.tr.setMeta(searchPluginKey, { ranges: [], activeIndex: 0 }))
+  return false
+}
+
 /** decorates search hits; FindPanel pushes ranges via setMeta(searchPluginKey) */
 export const SearchHighlightExtension = Extension.create({
   name: 'docSearch',
@@ -47,18 +60,31 @@ export const SearchHighlightExtension = Extension.create({
               return DecorationSet.create(
                 tr.doc,
                 meta.ranges.map((r, i) =>
-                  Decoration.inline(r.from, r.to, {
-                    class: i === meta.activeIndex ? 'search-hit search-hit-active' : 'search-hit',
-                  }),
+                  // inline-rules: allow — search highlight
+                  Decoration.inline(
+                    r.from,
+                    r.to,
+                    {
+                      class: i === meta.activeIndex ? 'search-hit search-hit-active' : 'search-hit',
+                    },
+                    { kept: meta.kept === true },
+                  ),
                 ),
               )
             }
+            if (tr.docChanged && hasKeptHits(old)) return DecorationSet.empty
             return old.map(tr.mapping, tr.doc)
           },
         },
         props: {
           decorations(state) {
             return this.getState(state)
+          },
+          handleDOMEvents: {
+            mousedown: (view) => dropKeptHits(view),
+            // a key that belongs to an input method composition must not meet a transaction
+            keydown: (view, event) =>
+              event.isComposing || event.keyCode === 229 ? false : dropKeptHits(view),
           },
         },
       }),
@@ -86,6 +112,7 @@ export const PendingCommentHighlightExtension = Extension.create({
             if (meta === null) return DecorationSet.empty
             if (meta) {
               return DecorationSet.create(tr.doc, [
+                // inline-rules: allow — pending comment range
                 Decoration.inline(meta.from, meta.to, { class: 'comment-pending' }),
               ])
             }
@@ -136,6 +163,7 @@ export const ResolvedCommentsExtension = Extension.create({
                 .filter(Boolean)
               if (ids.length === 0 || !ids.every((id) => done.has(id))) return
               decos.push(
+                // inline-rules: allow — resolved comment range
                 Decoration.inline(pos, pos + node.nodeSize, { class: 'doc-comment-resolved' }),
               )
             })
@@ -218,6 +246,8 @@ export function tabReflowStart(
 const TWIPS_PER_PX = 15
 /** fallback when the document's settings.xml declares no w:defaultTabStop (Word: 0.5") */
 const DEFAULT_TAB_TWIPS = 720
+/** the document's default tab stop was changed: every default tab is measured again */
+export const DEFAULT_TAB_STOP_CHANGED_EVENT = 'genoffice:default-tab-stop'
 
 export interface TabStopStorage {
   /** settings.xml w:defaultTabStop (twips); 0 = zero-width default tabs (Word barely advances) */
@@ -469,9 +499,6 @@ function tabGlyphLeft(view: EditorView, pos: number): number | null {
   return rect ? rect.left : null
 }
 
-/** inner whitespace or CJK text: a wrap opportunity inside the tab segment */
-const SEG_BREAKABLE_RE = /\s|[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/
-
 /**
  * Leader width (layout px): the free width of the title's last line when the
  * page number fits before the right tab stop; else the "leader + page" unit
@@ -557,6 +584,7 @@ class TabLayoutView {
     // re-wrap TOC titles without touching the editor root's width
     document.addEventListener(DOC_CSS_COMMITTED_EVENT, this.onPhasedSettled)
     document.addEventListener(WRAP_WIDTHS_COMMITTED_EVENT, this.onPhasedSettled)
+    document.addEventListener(DEFAULT_TAB_STOP_CHANGED_EVENT, this.onPhasedSettled)
     if (typeof ResizeObserver !== 'undefined') {
       // width-only trigger: height changes on every keystroke
       this.resizeObserver = new ResizeObserver(() => {
@@ -609,6 +637,7 @@ class TabLayoutView {
     document.removeEventListener(PHASED_CONTENT_SETTLED_EVENT, this.onPhasedSettled)
     document.removeEventListener(DOC_CSS_COMMITTED_EVENT, this.onPhasedSettled)
     document.removeEventListener(WRAP_WIDTHS_COMMITTED_EVENT, this.onPhasedSettled)
+    document.removeEventListener(DEFAULT_TAB_STOP_CHANGED_EVENT, this.onPhasedSettled)
     this.resizeObserver?.disconnect()
     if (this.retryRaf) cancelAnimationFrame(this.retryRaf)
   }
@@ -714,6 +743,7 @@ class TabLayoutView {
       const box = fixed ? ' doc-tab-fixed' : ''
       const wrap = t.wrap ? ' doc-tab-wrap' : ''
       decos.push(
+        // inline-rules: allow — maps the tab layout's result for one tab character
         Decoration.inline(
           t.pos,
           t.pos + 1,
@@ -1031,6 +1061,8 @@ class TabLayoutView {
   }
 }
 
+const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform)
+
 export const TabStopExtension = Extension.create({
   name: 'tabStops',
   addStorage() {
@@ -1057,9 +1089,17 @@ export const TabStopExtension = Extension.create({
       if (isInTable(this.editor.state)) return false
       return true
     }
+    // Word for Mac's ⌃Tab / ⌥Tab: a tab character where Tab itself moves on (a table cell, a list)
+    const tabCharacter = () => {
+      const { state, view } = this.editor
+      if (!this.editor.isEditable || !state.selection.$from.parent.isTextblock) return false
+      view.dispatch(state.tr.insertText('\t').scrollIntoView())
+      return true
+    }
     return {
       Tab: insertTab,
       'Shift-Tab': swallowShiftTab,
+      ...(IS_MAC ? { 'Ctrl-Tab': tabCharacter, 'Alt-Tab': tabCharacter } : {}),
     }
   },
   addProseMirrorPlugins() {
@@ -1128,6 +1168,9 @@ export const DropCapExtension = Extension.create({
                 Decoration.node(offset, offset + node.nodeSize, {
                   'data-drop-cap': raw,
                   class: ownSize ? 'has-drop-cap drop-cap-own-size' : 'has-drop-cap',
+                  style:
+                    `--drop-cap-lines: ${dropCapLinesOf(raw)}` +
+                    (dropCapGapOf(raw) ? `; --drop-cap-gap: ${dropCapGapOf(raw) / 20}pt` : ''),
                 }),
               )
             })
@@ -1162,6 +1205,7 @@ export const WsRunLineHeightExtension = Extension.create({
             (m) => m.type.name === 'docTextStyle' && (m.attrs.sizeHalfPoints || m.attrs.styleId),
           )
           if (!styled) return
+          // inline-rules: allow — formatting-mark display of a whitespace run
           decos.push(Decoration.inline(pos, pos + node.nodeSize, { class: 'doc-ws-run' }))
         }),
       ),

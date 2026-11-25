@@ -27,6 +27,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { cleanupExpiredGeneratedPages } from './generated-page-temp'
 import { buildExportImagePaths } from './export-images'
+import { registerVideoExportIpc } from './video-export'
+import { isSlidesScreenRecordingSource } from './display-media-gate'
 import { exportSlidesPdf } from './pdf-export'
 import { printSlidesHtml } from './print-window'
 import { loadPrintHtml } from '@genoffice/electron-utils/print-window'
@@ -59,6 +61,7 @@ import {
   configuredAuthorName,
   readLegacyImportSkip,
   writeLegacyImportSkip,
+  sharedPathGrants,
 } from '@genoffice/electron-utils'
 import { createMainProcessProxyDispatcher } from '@genoffice/electron-utils/main-proxy'
 import {
@@ -73,7 +76,7 @@ import {
 import { matchesElementRef } from '@genoffice/pptx-engine/identity'
 import { buildPagePptx, parsePageSpec } from '@genoffice/pipelines/slides'
 import { convertOdpToPptx } from '../../../../packages/odf2ooxml/src'
-import { convertPptToPptx } from '../../../../packages/ppt2pptx/src'
+import { convertPptToPptx, LegacyPptError } from '../../../../packages/ppt2pptx/src'
 import { sniffImageMime } from './media-mime'
 import {
   newPasteCascade,
@@ -858,11 +861,12 @@ async function preparePresentationForOpen(filePath: string): Promise<string | nu
     // atomic like the Docs and shell copies: a plain write leaves a truncated
     // .pptx where the user expects a deck if the process dies mid-write
     await atomicWriteFile(r.filePath, Buffer.from(out))
-  } catch {
+  } catch (error) {
+    const encrypted = error instanceof LegacyPptError && error.code === 'encrypted'
     const errorOptions = {
       type: 'error' as const,
-      message: tm(failedTitleKey),
-      detail: tm(failedBodyKey),
+      message: tm(encrypted ? 'encryptedPptxTitle' : failedTitleKey),
+      detail: tm(encrypted ? 'encryptedPptxBody' : failedBodyKey),
     }
     if (parent) await dialog.showMessageBox(parent, errorOptions)
     else await dialog.showMessageBox(errorOptions)
@@ -1416,7 +1420,16 @@ export function registerSlidesIpc(): void {
     })
     try {
       electronSession.defaultSession.setDisplayMediaRequestHandler(
-        (_request, callback) => {
+        (request, callback) => {
+          // The handler rides the shared default session, so every app's
+          // frames reach it; only the Slides renderer may record a screen.
+          // On Windows/Linux a grant here is silent (no system picker), and
+          // a hostile document one click away in the HTML preview otherwise
+          // gets the user's screen — see display-media-gate.ts.
+          if (!isSlidesScreenRecordingSource(request.frame?.url, runtime.rendererDevUrl)) {
+            callback({})
+            return
+          }
           desktopCapturer
             .getSources({ types: ['screen', 'window'] })
             .then((sources) => {
@@ -1520,6 +1533,10 @@ export function registerSlidesIpc(): void {
 
   ipcMain.handle('slides:open-path', async (e, path: string, fitWidthPx: number) => {
     if (!path || !existsSync(path)) return null
+    // renderer-facing open channel: a deck this view's user put in front of
+    // the app (dropped — the preload bridge records it) or opened before.
+    // The channel has no renderer callers today; the check keeps it honest.
+    if (process.env.GENOFFICE_E2E !== '1' && !sharedPathGrants().has(e.sender.id, path)) return null
     const prepared = await preparePresentationForOpen(path)
     if (!prepared) return null
     if (await rejectLegacyPpt(prepared)) return null
@@ -4063,11 +4080,19 @@ export function registerSlidesIpc(): void {
   })
 
   // Media recorded by the renderer (screen-recording webm) or dropped on the canvas: placed like an inserted file
-  ipcMain.handle('slides:add-media-bytes', async (e, op: AddMediaBytesOp) => {
-    const session = sessions.get(e.sender.id)
+  ipcMain.handle('slides:add-media-bytes', async (event, op: AddMediaBytesOp) => {
+    const session = sessions.get(event.sender.id)
     if (!session || !session.opened.deck.slides[op.slideIndex]) return null
     let bytes: Uint8Array
     try {
+      if (
+        'path' in op &&
+        // canvas media drops are OS drops: the preload bridge records their
+        // paths in the ledger, and the embed verifies against it
+        !sharedPathGrants().has(event.sender.id, op.path)
+      ) {
+        return null
+      }
       bytes =
         'path' in op
           ? new Uint8Array(await readFile(op.path))
@@ -4761,6 +4786,17 @@ export function registerSlidesIpc(): void {
     return r.canceled || !r.filePath ? null : r.filePath
   })
 
+  ipcMain.handle('slides:pick-export-video-path', async (_e, defaultName: string) => {
+    const options = {
+      title: tm('dlgExportVideo'),
+      defaultPath: defaultName,
+      filters: [{ name: 'MP4', extensions: ['mp4'] }],
+    }
+    const r = await showSaveDialogWithMemory(dialog, dialogParent(), options, getDraftsDir())
+    return r.canceled || !r.filePath ? null : r.filePath
+  })
+  registerVideoExportIpc(ipcMain)
+
   ipcMain.handle(
     'slides:save-picture',
     async (_e, op: SavePictureOp): Promise<SavePictureResult> => {
@@ -5264,6 +5300,7 @@ export function buildSlidesMenu(): Menu {
         { label: tm('menuExportPdf'), click: () => send('export-pdf') },
         { label: tm('menuExportImages'), click: () => send('export-images') },
         { label: tm('menuExportImagesJpg'), click: () => send('export-images-jpg') },
+        { label: tm('menuExportVideo'), click: () => send('export-video') },
         { label: tm('menuPrint'), accelerator: 'CmdOrCtrl+P', click: () => send('print') },
         { type: 'separator' },
         closeActiveTabHook

@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { setFontAliasLookup } from './line-metrics'
+import { setFontAliasLookup } from './text-layout/font-rules'
 
 let cached: readonly string[] | null = null
 let pending: Promise<readonly string[]> | null = null
@@ -52,7 +52,19 @@ async function queryAliases(names: readonly string[]): Promise<void> {
     covered.push(name)
   }
   if (!covered.length) return
+  for (const name of covered) answeredNames.add(name)
+  answerSeq++
   for (const listener of [...aliasListeners]) listener(covered)
+}
+
+const answeredNames = new Set<string>()
+let answerSeq = 0
+
+/** every name answered so far and the count of answers: a subscriber that
+    mounts after an answer landed replays it (the open fires the request before
+    the layout effect subscribes) */
+export function fontAliasAnswers(): { seq: number; names: readonly string[] } {
+  return { seq: answerSeq, names: [...answeredNames] }
 }
 
 /**
@@ -64,6 +76,13 @@ export function onFontAliasesChanged(cb: (names: readonly string[]) => void): ()
   return () => {
     aliasListeners.delete(cb)
   }
+}
+
+/** a declared font started or stopped resolving: the subscribers re-style as for an alias */
+export function announceFontChange(names: readonly string[]): void {
+  for (const name of names) answeredNames.add(name)
+  answerSeq++
+  for (const listener of [...aliasListeners]) listener(names)
 }
 
 /** the alias request of the last open, so a headless export can wait for it */

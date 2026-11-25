@@ -28,6 +28,8 @@ import {
   wrapWidthSig,
   docGridPitchPt,
   sectionCharSpaceSpecs,
+  sectionCharCellSpecs,
+  docCharCellPt,
   docCharSpacePt,
   singleByteCharSpacePt,
   sectionColGeom,
@@ -44,6 +46,7 @@ import {
   hfVariantOf,
   insertParityBlanks,
   lineBreakBoundaries,
+  tileBoxes,
   lineStartAnchor,
   nextLineAnchor,
   anchorElement,
@@ -52,6 +55,7 @@ import {
   liveSections,
   pageNumbers,
   applyBlockMeta,
+  resolveNoteBands,
   applyRowNotes,
   fillLineBoxes,
   measureBlocks,
@@ -75,6 +79,16 @@ const block = (top: number, height: number, extra?: Partial<BlockBox>): BlockBox
   height,
   ...extra,
 })
+
+import {
+  charCellSpacingCss,
+  charPitchPt,
+  charSpaceForPitch,
+  charSpaceInRange,
+  charsPerLine,
+  gridBaseSizePt,
+  maxCharsPerLine,
+} from '../src/renderer/char-grid'
 
 describe('computePageSlices', () => {
   it('empty document yields one page', () => {
@@ -399,6 +413,20 @@ describe('lineBreakBoundaries', () => {
 
   it('overlapping ink keeps the ink-top cut (never below the next line start)', () => {
     expect(lineBreakBoundaries([ln(0, 24), ln(22, 46)])).toEqual([22])
+  })
+})
+
+describe('tileBoxes', () => {
+  it('recentres sub-pixel boundary bias so the first and last lines tile evenly', () => {
+    // 4 x 36.8 lines sampled 0.4 high (floored half-leading): 36.4, 73.2, 110.0
+    const boxes = tileBoxes([36.4, 73.2, 110.0], 147.2)
+    expect(boxes.map((b) => +b.height.toFixed(2))).toEqual([36.8, 36.8, 36.8, 36.8])
+    expect(boxes.map((b) => +b.offsetInBlock.toFixed(2))).toEqual([0, 36.8, 73.6, 110.4])
+  })
+
+  it('leaves genuinely unequal first and last lines alone', () => {
+    const boxes = tileBoxes([20, 40], 80)
+    expect(boxes.map((b) => b.height)).toEqual([20, 20, 40])
   })
 })
 
@@ -1113,6 +1141,72 @@ describe('sectionCharSpaceSpecs / docCharSpacePt — docGrid character grid', ()
     expect(specs[0].el).toBe(blocks[1].el)
     expect(specs[0].charSpacePt).toBeCloseTo(-820 / 4096, 6)
     expect(docCharSpacePt(secsList)).toBeNull()
+  })
+})
+
+// Word probe 2026-10-22 (direct PDF, snapToChars charSpace=-820 in a file that
+// states no size): MS Mincho 10.5pt advances 11.8pt per character with the
+// glyph centred (first origin +0.65pt), an Arial 12pt run keeps its natural
+// advances and sits centred in 11 cells (129.8pt for 122.1pt of text). Two
+// files written by Word (12pt/+37949 and 10.5pt/+49418) state the same pitch
+// as their drawing grid: default paragraph size + charSpace/4096.
+describe('sectionCharCellSpecs / docCharCellPt: snapToChars cells', () => {
+  const snapSec = (charSpace?: number) =>
+    sec({
+      docGrid: {
+        type: 'snapToChars',
+        linePitch: 329,
+        ...(charSpace !== undefined && { charSpace }),
+      },
+    })
+  const el = () => document.createElement('p')
+
+  it('the cell is the base size plus charSpace/4096 pt', () => {
+    expect(docCharCellPt([snapSec(-820)], 12)).toBeCloseTo(11.8, 3)
+    expect(docCharCellPt([snapSec(37949)], 12)).toBeCloseTo(425.3 / 20, 2)
+    expect(docCharCellPt([snapSec(49418)], 10.5)).toBeCloseTo(451.3 / 20, 2)
+    expect(docCharCellPt([snapSec()], 10.5)).toBe(10.5)
+    expect(gridBaseSizePt(undefined, undefined)).toBe(12)
+    expect(gridBaseSizePt(undefined, { sizeHalfPoints: 21 })).toBe(10.5)
+  })
+
+  it('a snapped section takes the line grid and no per-character delta', () => {
+    expect(docGridPitchPt([snapSec(-820)])).toBeCloseTo(16.45, 6)
+    expect(docCharSpacePt([snapSec(-820)])).toBeNull()
+  })
+
+  it('other grids have no cells; mixed documents carry the cell per block', () => {
+    const lines = sec({ docGrid: { type: 'linesAndChars', linePitch: 329, charSpace: -820 } })
+    expect(docCharCellPt([lines], 12)).toBeNull()
+    expect(docCharCellPt([sec({})], 12)).toBeNull()
+    const blocks = [
+      block(0, 100, { section: 0, el: el() }),
+      block(100, 100, { section: 1, el: el() }),
+    ]
+    expect(sectionCharCellSpecs(blocks, [snapSec(-820), snapSec(-820)], 12)).toEqual([])
+    expect(docCharCellPt([lines, snapSec(-820)], 12)).toBeNull()
+    const specs = sectionCharCellSpecs(blocks, [lines, snapSec(-820)], 12)
+    expect(specs).toHaveLength(1)
+    expect(specs[0].el).toBe(blocks[1].el)
+    expect(specs[0].charCellPt).toBeCloseTo(11.8, 3)
+  })
+
+  it('a full-width character advances by as many whole cells as its size needs', () => {
+    expect(charCellSpacingCss(11.8)).toBe('calc(round(up, 1em - 0.01px, 11.8pt) - 1em)')
+  })
+
+  it('counts characters per line from the pitch and back', () => {
+    // Letter with 3.17 cm margins at 11pt: 39 characters of 11pt, 43 at the narrowest cell
+    const width = 432.3
+    expect(charsPerLine(width, charPitchPt(11, 0))).toBe(39)
+    expect(maxCharsPerLine(width, 11)).toBe(43)
+    for (const count of [20, 35, 39, 43]) {
+      const space = charSpaceForPitch(11, width / count)
+      expect(charsPerLine(width, charPitchPt(11, space))).toBe(count)
+      expect(charSpaceInRange(space, width, 11)).toBe(true)
+    }
+    expect(charSpaceInRange(charSpaceForPitch(11, width / 50), width, 11)).toBe(false)
+    expect(charSpaceInRange(0.5, width, 11)).toBe(false)
   })
 })
 
@@ -1894,6 +1988,16 @@ describe('computeSectionedSlicesF2 — line-level pagination', () => {
     const next = lineBlock(215, [50])
     const slices = computeSectionedSlicesF2([before, heading, body, next], geoms1, 265)
     expect(slices.map((s) => s.start)).toEqual([0, 215])
+  })
+
+  it('single-line anchor without line data: only its text must fit, not its space-after', () => {
+    const before = block(0, 140)
+    const heading = lineBlock(140, [20], { keepNext: true })
+    // one-line paragraphs are never line-sampled; text ends at 190, after runs to 205
+    const body = block(160, 45, { spaceAfterPx: 15 })
+    const next = lineBlock(205, [50])
+    const slices = computeSectionedSlicesF2([before, heading, body, next], geoms1, 255)
+    expect(slices.map((s) => s.start)).toEqual([0, 205])
   })
 
   it('keepNext chain taller than a page keeps each block by splitting it (widow control off)', () => {
@@ -3243,6 +3347,37 @@ describe('fillLineBoxes — keepNext chain anchors', () => {
     ])
   })
 
+  it('soft-break rows between two text lines are lines of their own', () => {
+    // 'abc' + 4 breaks + 'def': the first break closes the abc row, the next
+    // three are blank rows; without them the abc..def ink gap was one boundary
+    const el = document.createElement('p')
+    el.append('abc')
+    const brs = Array.from({ length: 4 }, () => el.appendChild(document.createElement('br')))
+    el.append('def')
+    const para: BlockBox = { top: 0, height: 100, el }
+    const row = (i: number) => ({
+      top: i * 20,
+      bottom: i * 20 + 17,
+      height: 17,
+      width: 30,
+      left: 0,
+    })
+    const textRects = [[row(0)], [row(4)]]
+    const origRange = Range.prototype.getClientRects
+    const origBr = HTMLBRElement.prototype.getBoundingClientRect
+    Range.prototype.getClientRects = () => textRects.shift() as unknown as DOMRectList
+    HTMLBRElement.prototype.getBoundingClientRect = function () {
+      return { ...row(brs.indexOf(this as HTMLBRElement)), width: 0 } as DOMRect
+    }
+    try {
+      expect(fillLineBoxes([para], geoms, 1, twoPages(50))).toBe(true)
+    } finally {
+      Range.prototype.getClientRects = origRange
+      HTMLBRElement.prototype.getBoundingClientRect = origBr
+    }
+    expect(para.lineBoxes?.map((b) => b.offsetInBlock)).toEqual([0, 18.5, 38.5, 58.5, 78.5])
+  })
+
   it('samples a requested block that lies on no page edge', () => {
     const el = document.createElement('p')
     el.textContent = 'two lines'
@@ -3560,8 +3695,8 @@ describe('measureBlocks — break-only paragraphs', () => {
     const bands = [{ heightPx: 20 }, { heightPx: 40 }]
     applyBlockMeta(blocks, () => ({ footnoteExtraPx: 60, footnoteBands: bands }))
     expect(blocks[0].noteBands).toEqual([
-      { offset: 5, height: 20 },
-      { offset: 65, height: 40 },
+      { offset: 10, height: 20 },
+      { offset: 70, height: 40 },
     ])
     const rows: TableRowBox[] = [{ height: 30 }, { height: 30 }, { height: 30 }]
     applyRowNotes(el, rows, bands)
@@ -3582,7 +3717,9 @@ describe('measureBlocks — break-only paragraphs', () => {
     expect(blocks[0]).toMatchObject({ height: 112, footnoteExtraPx: 12 })
   })
 
-  it('applyBlockMeta resolves footnote bands at their marker offsets', () => {
+  // a superscript marker's box pokes above its line box: the band is keyed by
+  // the marker's centre so it stays with the line holding the reference
+  const noteRefPara = (): HTMLElement => {
     const el = document.createElement('p')
     el.getBoundingClientRect = () => ({ top: 100, height: 80 }) as DOMRect
     for (const top of [110, 152]) {
@@ -3590,19 +3727,42 @@ describe('measureBlocks — break-only paragraphs', () => {
       sup.className = 'doc-note-ref'
       sup.setAttribute('data-note-ref', String(top))
       sup.setAttribute('data-note-kind', 'footnote')
-      sup.getBoundingClientRect = () => ({ top, height: 8 }) as DOMRect
+      sup.getBoundingClientRect = () => ({ top, bottom: top + 8, height: 8 }) as DOMRect
       el.appendChild(sup)
     }
-    const blocks: BlockBox[] = [{ top: 0, height: 80, docxIndex: 0, el }]
+    return el
+  }
+
+  it('applyBlockMeta resolves footnote bands at their marker centres', () => {
+    const blocks: BlockBox[] = [{ top: 0, height: 80, docxIndex: 0, el: noteRefPara() }]
     applyBlockMeta(blocks, () => ({
       footnoteExtraPx: 30,
       footnoteBands: [{ heightPx: 10 }, { heightPx: 20 }],
     }))
     expect(blocks[0].noteBands).toEqual([
-      { offset: 10, height: 10 },
-      { offset: 52, height: 20 },
+      { offset: 14, height: 10 },
+      { offset: 56, height: 20 },
     ])
     expect(blocks[0].height).toBe(110)
+  })
+
+  it('resolveNoteBands pairs markers on freshly measured blocks without charging the height', () => {
+    // the preview reuses the canvas cuts with its own measured blocks: the
+    // page painter still needs each note keyed to its reference line
+    const blocks: BlockBox[] = [{ top: 0, height: 80, docxIndex: 0, el: noteRefPara() }]
+    const metaOf = () => ({
+      footnoteExtraPx: 30,
+      footnoteBands: [{ heightPx: 10 }, { heightPx: 20 }],
+    })
+    resolveNoteBands(blocks, metaOf)
+    expect(blocks[0].noteBands).toEqual([
+      { offset: 14, height: 10 },
+      { offset: 56, height: 20 },
+    ])
+    expect(blocks[0].height).toBe(80)
+    const seen = blocks[0].noteBands
+    resolveNoteBands(blocks, metaOf)
+    expect(blocks[0].noteBands).toBe(seen)
   })
 
   it('a split paragraph charges each note on the page holding its reference line', () => {
@@ -4343,7 +4503,8 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     // five 2-line paragraphs (10 lines) in a 2-col region of height 160: col1
     // naturally overflows at 8 lines, but the continuous single-column close
     // re-balances to the line quota (5) — widow/orphan atomicity keeps the
-    // 2-line paragraph whole, so the cut lands at the next paragraph top (6/4)
+    // 2-line paragraph whole and a column never passes its share by more than
+    // half a line, so the cut lands at the paragraph top before the quota (4/6)
     const blocks: BlockBox[] = [
       ...Array.from({ length: 5 }, (_, i) => ({
         ...lineBlock(i * 40, [20, 20]),
@@ -4359,8 +4520,31 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     expect(slices).toHaveLength(1)
     const regions = slices[0].regions!
     expect(regions[0].columns.map((c) => [c.start, c.end])).toEqual([
-      [0, 120],
-      [120, 200],
+      [0, 80],
+      [80, 200],
+    ])
+    expect(regions[0].height).toBe(120)
+    expect(regions[1].top).toBe(120)
+  })
+
+  it('balance stops short of the quota at an uncuttable straddler', () => {
+    // four 1-line paragraphs (80) then a 120px paragraph without line data and a
+    // continuous 1-col close: quota 100 — the straddler would carry the column
+    // to 200, so it opens the second column (Word fills a column up to its
+    // share, never past it)
+    const blocks: BlockBox[] = [
+      ...Array.from({ length: 4 }, (_, i) => ({ ...lineBlock(i * 20, [20]), section: 0 })),
+      { top: 80, height: 120, section: 0 },
+      { ...lineBlock(200, [30]), section: 1 },
+    ]
+    const geoms = [
+      { contentHeight: 400, forceBreak: false, cols: 2 },
+      { contentHeight: 400, forceBreak: false },
+    ]
+    const regions = computeSectionedSlicesF2(blocks, geoms, 230)[0].regions!
+    expect(regions[0].columns.map((c) => [c.start, c.end])).toEqual([
+      [0, 80],
+      [80, 200],
     ])
     expect(regions[0].height).toBe(120)
     expect(regions[1].top).toBe(120)
@@ -4389,8 +4573,10 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     ])
   })
 
-  it('empty paragraphs flow into balanced columns but do not count toward the quota', () => {
-    // 4 text lines + 2 trailing empties, 2 cols: quota 2 → cut after 2 text lines
+  it('empty paragraphs count as lines in the balance quota, trailing ones included', () => {
+    // 4 text lines + 2 trailing empties, 2 cols: 6 lines, quota 3 → cut after 3
+    // text lines; the second column keeps its empties and the region extent
+    // covers them
     const blocks: BlockBox[] = [
       { ...lineBlock(0, [20]), section: 0 },
       { ...lineBlock(20, [20]), section: 0 },
@@ -4405,8 +4591,8 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
       { contentHeight: 400, forceBreak: false },
     ]
     const regions = computeSectionedSlicesF2(blocks, geoms, 150)[0].regions!
-    expect(regions[0].columns.map((c) => c.start)).toEqual([0, 40])
-    expect(regions[0].height).toBe(40) // trailing empties are absorbed: extent = 2 text lines
+    expect(regions[0].columns.map((c) => c.start)).toEqual([0, 60])
+    expect(regions[0].height).toBe(60)
   })
 
   it('a manual column break disables balancing for its region', () => {
@@ -4450,7 +4636,9 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
   })
 
   it('a continuous section keeping the column count still balances the closed region (Word balance-columns idiom)', () => {
-    // five 2-line paragraphs in a 2-col section closed by a continuous 2-col section
+    // five 2-line paragraphs in a 2-col section closed by a continuous 2-col
+    // section: the quota (5 lines) falls inside a paragraph, so the first
+    // column stops at 4 lines
     const blocks: BlockBox[] = [
       ...Array.from({ length: 5 }, (_, i) => ({
         ...lineBlock(i * 40, [20, 20]),
@@ -4467,8 +4655,8 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     const regions = slices[0].regions!
     expect(regions).toHaveLength(2)
     expect(regions[0].columns.map((c) => [c.start, c.end])).toEqual([
-      [0, 120],
-      [120, 200],
+      [0, 80],
+      [80, 200],
     ])
     expect(regions[0].height).toBe(120)
     expect(regions[1].top).toBe(120)
@@ -5604,7 +5792,11 @@ describe('computeSectionedSlicesF2 — multi-cell rows split per cell (Word row 
     expect(first.rowFills![0].targetPx).toBeCloseTo(310.2)
     expect(first.rowFills![0].extraPx).toBeCloseTo(9.8)
     const attrs = rowFillAttrs(first.rowFills![0].targetPx, first.rowFills![0].extraPx)
-    expect(attrs).toEqual({ style: 'height:310px', 'data-split-extra': '9.6' })
+    expect(attrs).toEqual({
+      style: 'height:310px',
+      'data-row-fill': '1',
+      'data-split-extra': '9.6',
+    })
     const again = plan({ height: 310, contentBottom: 300.4, cells, splitExtra: 9.6 })
     expect(again.rowFills![0].targetPx).toBeCloseTo(310.2)
     expect(again.rowFills![0].extraPx).toBeCloseTo(9.8)
@@ -6168,6 +6360,73 @@ describe('vertical-text sections (sectPr w:textDirection)', () => {
     expect(specs[2].vertical!.marginBottomPx).toBeCloseTo(180 - 150 - L, 3)
   })
 
+  it('a table stays upright: it hangs at the flow position, takes no room, and the blocks beside it start past it', () => {
+    const table = document.createElement('table')
+    table.className = 'doc-table'
+    const [before, beside, past] = Array.from({ length: 3 }, () => document.createElement('p'))
+    // measured with the table already out of the flow: the next block starts where it does
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [40]), section: 0, el: before },
+      { ...lineBlock(50, [30]), section: 0, el: table },
+      { ...lineBlock(50, [100]), section: 0, el: beside },
+      { ...lineBlock(260, [20]), section: 0, el: past },
+    ]
+    const secs = [vert()]
+    const geoms = sectionGeoms(secs)
+    const W = geoms[0].contentHeight
+    const L = geoms[0].contentWidth!
+    const specs = verticalTextSpecs(
+      blocks,
+      [{ start: 0, end: 280, section: 0 }],
+      secs,
+      geoms,
+      () => ({
+        widthPx: 200,
+        leftPx: -7,
+      }),
+    )
+    const [, t, p1, p2] = specs
+    // no line length for the table: it keeps its own width
+    expect(t.widthPx).toBeUndefined()
+    // right edge at the flow position (W - 50), top at the line start
+    expect(t.dx).toBeCloseTo(W - 50 - 200 + 7, 3)
+    expect(t.dy).toBe(-50)
+    expect(t.vertical).toMatchObject({ table: { heightPx: 30 }, marginBottomPx: -30 })
+    expect(t.vertical!.insetPx).toBeUndefined()
+    // the paragraph that starts within the table's 200px begins its lines 30px in
+    expect(p1.vertical!.insetPx).toBe(30)
+    expect(p1.dx).toBeCloseTo(W - 50 - 100, 3)
+    expect(p1.vertical!.marginBottomPx).toBeCloseTo(210 - L, 3)
+    // 260 is past 50 + 200: full-length lines again
+    expect(p2.vertical!.insetPx).toBeUndefined()
+    expect(specs[0].vertical!.insetPx).toBeUndefined()
+  })
+
+  it('a second table beside the first hangs below it, and text beside both starts below both', () => {
+    const [t1, t2] = Array.from({ length: 2 }, () => {
+      const t = document.createElement('table')
+      t.className = 'doc-table'
+      return t
+    })
+    const p = document.createElement('p')
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [30]), section: 0, el: t1 },
+      { ...lineBlock(0, [45]), section: 0, el: t2 },
+      { ...lineBlock(0, [20]), section: 0, el: p },
+    ]
+    const secs = [vert()]
+    const specs = verticalTextSpecs(
+      blocks,
+      [{ start: 0, end: 20, section: 0 }],
+      secs,
+      sectionGeoms(secs),
+      () => ({ widthPx: 150, leftPx: 0 }),
+    )
+    expect(specs[0].dy).toBe(0)
+    expect(specs[1].dy).toBe(30)
+    expect(specs[2].vertical!.insetPx).toBe(75)
+  })
+
   it('measured inline extras win over the live margins when trimming the line length', () => {
     const el = document.createElement('p')
     el.style.marginLeft = '30px'
@@ -6257,6 +6516,24 @@ describe('vertical-text sections (sectPr w:textDirection)', () => {
       /^\.pv-page\[data-pv-page="1"\] \.pv-content > \[data-idx="2"\]\{visibility:visible;--pv-vdx:/,
     )
     expect(rules).toHaveLength(5)
+  })
+
+  it('verticalPageCss shows an upright table on the page it starts on only, at its canvas place', () => {
+    const table = document.createElement('table')
+    table.dataset.idx = '0'
+    table.classList.add('doc-vert-table')
+    // its 40px of height reach past the page end at 100
+    const blocks: BlockBox[] = [{ ...lineBlock(80, [40]), section: 0, el: table }]
+    const slices: PageSlice[] = [
+      { start: 0, end: 100, section: 0 },
+      { start: 100, end: 200, section: 0 },
+    ]
+    const secs = [vert()]
+    const rules = verticalPageCss(blocks, slices, secs, sectionGeoms(secs)).split('\n')
+    expect(rules).toContain(
+      '.pv-page[data-pv-page="0"] .pv-content > [data-idx="0"]{visibility:visible;}',
+    )
+    expect(rules.filter((r) => r.includes('[data-idx="0"]'))).toHaveLength(1)
   })
 })
 

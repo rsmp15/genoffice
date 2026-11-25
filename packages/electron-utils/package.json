@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./atomic-write": "./src/atomic-write.ts",
+    "./copy-file": "./src/copy-file.ts",
     "./disk-watch": "./src/disk-watch.ts",
     "./drop-open": "./src/drop-open.ts",
     "./font-catalog": "./src/font-catalog.ts",
@@ -16,6 +17,7 @@
     "./headless-export": "./src/headless-export.ts",
     "./main-proxy": "./src/main-proxy.ts",
     "./print-cups": "./src/print-cups.ts",
+    "./program-files": "./src/program-files.ts",
     "./printer-options": "./src/printer-options.ts",
     "./print-job": "./src/print-job.ts",
     "./print-window": "./src/print-window.ts",

@@ -12,12 +12,7 @@ import { generateTocFieldXml, parseDocx, saveDocx } from '@genoffice/docx-engine
 import { buildDocx } from '../../../packages/docx-engine/tests/helpers/build-docx'
 import { blocksToPmDoc, pmDocToSavePlan, type PmNode } from '../src/renderer/editor/convert'
 import { editorExtensions } from '../src/renderer/editor/extensions'
-import {
-  collectTocEntries,
-  findTocRange,
-  tocAtPos,
-  updateTocField,
-} from '../src/renderer/editor/toc-update'
+import { collectTocEntries, findTocRange, updateTocField } from '../src/renderer/editor/toc-update'
 
 const editors = new Set<Editor>()
 
@@ -96,8 +91,6 @@ describe('findTocRange', () => {
     expect(range?.to).toBeGreaterThan(0)
     // the kept heading is before the replaced range
     expect(editor.state.doc.textBetween(0, range!.from)).toContain('Contents')
-    expect(tocAtPos(editor.state.doc, parsed.blocks, range!.from + 1)).toBe(true)
-    expect(tocAtPos(editor.state.doc, parsed.blocks, range!.to + 50)).toBe(false)
   })
 
   it('finds a TOC field and reports null without any TOC', async () => {
@@ -113,7 +106,7 @@ describe('findTocRange', () => {
 describe('updateTocField', () => {
   it('regenerates a Word sdt TOC from the live headings, keeping the heading', async () => {
     const { editor, parsed } = await openDoc(SDT_TOC + heading('Chapter 1') + heading('Chapter 2'))
-    expect(updateTocField(editor, parsed.blocks)).toBe(true)
+    expect(updateTocField(editor, parsed.blocks, () => [1, 2])).toBe(true)
     expect(tocLineTitles(editor)).toEqual(['Chapter 1', 'Chapter 2'])
     expect(editor.state.doc.textContent).toContain('Contents')
 
@@ -127,6 +120,9 @@ describe('updateTocField', () => {
     expect(xml).not.toContain('Stale One')
     expect(xml).not.toContain('Stale Two')
     expect(xml).toContain('TOC \\o')
+    // the entries and their pages are the field's result: nothing is left for Word to update
+    expect(xml).not.toContain('w:dirty')
+    expect(xml).toMatch(/Chapter 2<\/w:t><\/w:r>.*?<w:tab\/><\/w:r><w:r>.*?<w:t>2<\/w:t>/)
   })
 
   it('refreshes stale entries of a TOC field', async () => {
