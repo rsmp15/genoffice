@@ -148,9 +148,6 @@ if (typeof window !== 'undefined') {
     async newMarkdown() {
       openTab('markdown', 'Untitled Note.md')
     },
-    async newFile(ext: string) {
-      openTab('markdown', `Untitled.${ext}`)
-    },
     async removeRecent(paths: string[]) {
       mockRecents = mockRecents.filter((r) => !paths.includes(r.path))
     },

@@ -2290,10 +2290,6 @@ export function Home() {
       ? { dir: selectedFolder }
       : undefined
 
-  const handleNewFormat = (ext: string) => {
-    void window.aiOffice.newFile?.(ext, newFileOpts)
-  }
-
   const NEW_ITEMS = [
     {
       ext: 'docx',
@@ -2308,18 +2304,6 @@ export function Home() {
       action: () => window.aiOffice.newSheet(newFileOpts),
     },
     {
-      ext: 'csv',
-      title: t('newCsv'),
-      sub: '.csv',
-      action: () => handleNewFormat('csv'),
-    },
-    {
-      ext: 'tsv',
-      title: t('newTsv'),
-      sub: '.tsv',
-      action: () => handleNewFormat('tsv'),
-    },
-    {
       ext: 'pptx',
       title: t('newSlide'),
       sub: '.pptx',
@@ -2330,36 +2314,6 @@ export function Home() {
       title: t('newMarkdown'),
       sub: '.md',
       action: () => window.aiOffice.newMarkdown(newFileOpts),
-    },
-    {
-      ext: 'txt',
-      title: t('newTxt'),
-      sub: '.txt',
-      action: () => handleNewFormat('txt'),
-    },
-    {
-      ext: 'json',
-      title: t('newJson'),
-      sub: '.json',
-      action: () => handleNewFormat('json'),
-    },
-    {
-      ext: 'xml',
-      title: t('newXml'),
-      sub: '.xml',
-      action: () => handleNewFormat('xml'),
-    },
-    {
-      ext: 'yaml',
-      title: t('newYaml'),
-      sub: '.yaml',
-      action: () => handleNewFormat('yaml'),
-    },
-    {
-      ext: 'sql',
-      title: t('newSql'),
-      sub: '.sql',
-      action: () => handleNewFormat('sql'),
     },
     {
       ext: 'html',

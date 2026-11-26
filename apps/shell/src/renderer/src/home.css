@@ -481,7 +481,7 @@ body.vib {
   /* auto-fill grid: the tiles wrap into rows instead of shrinking until the
      labels are crushed when the window is narrow or more formats are added */
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
   gap: 10px;
 }
 
@@ -3379,12 +3379,6 @@ button.kb-ask-card-name:hover {
 }
 
 /* ---- quick-create tiles: stop the 14-tile row crushing labels (wrap into a grid) ---- */
-.quick-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-  gap: 10px;
-}
-
 .quick-card {
   flex: none;
   max-width: none;

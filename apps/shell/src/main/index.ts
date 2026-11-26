@@ -5054,65 +5054,6 @@ async function newPdfTab(): Promise<void> {
   }
 }
 
-async function createAndOpenFile(ext: string, opts?: NewFileOpts): Promise<void> {
-  const cleanExt = ext.replace(/^\./, '').toLowerCase()
-  if (cleanExt === 'docx' || cleanExt === 'doc') {
-    rememberPendingDir('doc', opts)
-    newDocTab()
-    return
-  }
-  if (cleanExt === 'pptx' || cleanExt === 'ppt') {
-    rememberPendingDir('slide', opts)
-    newSlideTab()
-    return
-  }
-  if (cleanExt === 'xlsx' || cleanExt === 'xls') {
-    rememberPendingDir('sheet', opts)
-    void newSheetTab()
-    return
-  }
-  if (cleanExt === 'md' || cleanExt === 'markdown') {
-    rememberPendingDir('markdown', opts)
-    newMarkdownTab()
-    return
-  }
-
-  let initialContent = ''
-  let defaultPrefix = tm('untitledDoc')
-
-  if (cleanExt === 'csv') {
-    defaultPrefix = tm('untitledSheet')
-    initialContent = 'Column 1,Column 2,Column 3\n'
-  } else if (cleanExt === 'tsv') {
-    defaultPrefix = tm('untitledSheet')
-    initialContent = 'Column 1\tColumn 2\tColumn 3\n'
-  } else if (cleanExt === 'json') {
-    initialContent = '{\n  \n}\n'
-  } else if (cleanExt === 'xml') {
-    initialContent = '<?xml version="1.0" encoding="UTF-8"?>\n<root>\n  \n</root>\n'
-  } else if (cleanExt === 'yaml' || cleanExt === 'yml') {
-    initialContent = '# YAML Document\n'
-  } else if (cleanExt === 'sql') {
-    initialContent = '-- SQL Query\n'
-  } else if (cleanExt === 'html' || cleanExt === 'htm') {
-    initialContent = '<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <title>Document</title>\n</head>\n<body>\n  \n</body>\n</html>\n'
-  } else if (cleanExt === 'txt') {
-    initialContent = ''
-  }
-
-  try {
-    const targetDir = opts?.dir && existsSync(opts.dir) ? opts.dir : defaultSaveDir()
-    const filePath = uniquePathIn(targetDir, `${defaultPrefix}.${cleanExt}`)
-    writeFileSync(filePath, initialContent, 'utf8')
-    if (cleanExt === 'csv' || cleanExt === 'tsv') {
-      markSheetsUntitledPath(filePath)
-    }
-    openDocumentPath(filePath)
-  } catch (err) {
-    surfaceNewTabError(err)
-  }
-}
-
 /**
  * The sheets renderer subscribes to menu actions only after Univer finishes
  * mounting (seconds on cold start), so a single 'open' can fire into the
@@ -5471,13 +5412,6 @@ function registerHomeIpc(): void {
     rememberPendingDir('markdown', opts)
     newMarkdownTab()
   })
-
-  ipcMain.handle(
-    HOME_CHANNELS.newFile,
-    (_event, ext: string, opts?: NewFileOpts) => {
-      void createAndOpenFile(ext, opts)
-    },
-  )
 
   ipcMain.handle(HOME_CHANNELS.newHtml, (_event, opts?: NewFileOpts) => {
     rememberPendingDir('html', opts)

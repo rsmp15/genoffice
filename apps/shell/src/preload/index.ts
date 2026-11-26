@@ -260,9 +260,6 @@ const homeApi: HomeApi = {
   async newMarkdown(opts) {
     await ipcRenderer.invoke(HOME_CHANNELS.newMarkdown, opts)
   },
-  async newFile(ext, opts) {
-    await ipcRenderer.invoke(HOME_CHANNELS.newFile, ext, opts)
-  },
   async newHtml(opts) {
     await ipcRenderer.invoke(HOME_CHANNELS.newHtml, opts)
   },
