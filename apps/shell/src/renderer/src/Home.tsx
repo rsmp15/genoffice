@@ -1534,7 +1534,9 @@ export function Home() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   // IME composition: wait for the committed text instead of searching each keystroke
   const composingRef = useRef(false)
-  const searchSeq = useRef(0)
+  const [searchFocused, setSearchFocused] = useState(false)
+  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const activeResultRef = useRef<HTMLLIElement>(null)
   const searchActive = searchQuery.trim().length > 0
   // modified-column sort (WPS-style header popover), shared by the global and folder tables
   const [fileSort, setFileSort] = useState<'recent' | 'oldest'>('recent')
@@ -1737,28 +1739,30 @@ export function Home() {
 
   const q = searchQuery.trim()
   useEffect(() => {
-    if (!q) {
-      searchSeq.current++
-      setSearchPage(null)
-      return
-    }
+    // Never let Enter open a previous query's result during the debounce.
+    setSearchPage(null)
+    setSelectedPath(null)
+    if (!q) return
+    let cancelled = false
     let timer = 0
     const run = () => {
       if (composingRef.current) {
         timer = window.setTimeout(run, 150)
         return
       }
-      const seq = ++searchSeq.current
       const ext = filter === 'all' ? undefined : filter
       void window.aiOffice.searchFiles({ q, ext, limit: 100 }).then((page) => {
-        if (seq !== searchSeq.current) return
+        if (cancelled) return
         setSearchPage(page)
         // results grow while the background index catches up
         if (page.index.pending > 0 || page.index.scanning) timer = window.setTimeout(run, 1500)
       })
     }
     timer = window.setTimeout(run, 150)
-    return () => window.clearTimeout(timer)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
   }, [q, filter])
 
   // Jev judges the top local hits once they settle; the main process answers null when reranking is off.
@@ -3047,6 +3051,29 @@ export function Home() {
     </button>
   )
 
+  const rerankApplied = rerank && rerank.key === rerankKey ? rerank.result : null
+
+  /** judged hits in Jev's order, then the rest in local order */
+  const orderedSearchHits = (hits: readonly FileSearchHit[]): FileSearchHit[] => {
+    if (!rerankApplied) return [...hits]
+    const rank = new Map(rerankApplied.order.map((path, i) => [path, i]))
+    return [...hits].sort((a, b) => (rank.get(a.path) ?? Infinity) - (rank.get(b.path) ?? Infinity))
+  }
+
+  // Follow the chosen file, not its position, when the index or Jev reorders hits.
+  const hits = searchPage ? orderedSearchHits(searchPage.hits) : []
+  const activeIndex =
+    searchFocused && hits.length
+      ? Math.max(
+          0,
+          hits.findIndex((hit) => hit.path === selectedPath),
+        )
+      : -1
+  const activeHit = hits[activeIndex]
+  useEffect(() => {
+    activeResultRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, activeHit?.path])
+
   const renderSearchBox = () => (
     <div className={`file-search${searchActive ? ' active' : ''}`}>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -3056,6 +3083,13 @@ export function Home() {
       <input
         ref={searchInputRef}
         type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={hits.length > 0}
+        aria-controls={hits.length ? 'file-search-list' : undefined}
+        aria-activedescendant={activeHit ? `file-search-hit-${activeIndex}` : undefined}
+        onFocus={() => setSearchFocused(true)}
+        onBlur={() => setSearchFocused(false)}
         value={searchQuery}
         placeholder={t('searchFilesPlaceholder')}
         aria-label={t('searchFilesPlaceholder')}
@@ -3069,9 +3103,20 @@ export function Home() {
           setSearchQuery(e.currentTarget.value)
         }}
         onKeyDown={(e) => {
+          if (composingRef.current || e.nativeEvent.isComposing) return
           if (e.key === 'Escape' && searchQuery) {
             e.stopPropagation()
             clearSearch()
+            return
+          }
+          if (!activeHit || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            const step = e.key === 'ArrowDown' ? 1 : -1
+            setSelectedPath(hits[(activeIndex + step + hits.length) % hits.length]!.path)
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            if (!e.repeat) void window.aiOffice.openPath(activeHit.path)
           }
         }}
       />
@@ -3090,11 +3135,14 @@ export function Home() {
     </div>
   )
 
-  const renderSearchRow = (hit: FileSearchHit) => (
+  const renderSearchRow = (hit: FileSearchHit, index: number) => (
     <li
       key={hit.path}
+      id={`file-search-hit-${index}`}
+      ref={index === activeIndex ? activeResultRef : null}
       className="search-row"
-      role="button"
+      role="option"
+      aria-selected={index === activeIndex}
       tabIndex={0}
       onClick={() => void window.aiOffice.openPath(hit.path)}
       onKeyDown={(e) => {
@@ -3146,19 +3194,17 @@ export function Home() {
         {page && page.hits.length === 0 && !busy
           ? renderEmpty(t('searchNoResults', { q }))
           : page && (
-              <ul className="search-list">{orderedSearchHits(page.hits).map(renderSearchRow)}</ul>
+              <ul
+                id="file-search-list"
+                className="search-list"
+                role="listbox"
+                aria-label={t('searchFilesPlaceholder')}
+              >
+                {hits.map(renderSearchRow)}
+              </ul>
             )}
       </div>
     )
-  }
-
-  const rerankApplied = rerank && rerank.key === rerankKey ? rerank.result : null
-
-  /** judged hits in Jev's order, then the rest in local order */
-  const orderedSearchHits = (hits: readonly FileSearchHit[]): FileSearchHit[] => {
-    if (!rerankApplied) return [...hits]
-    const rank = new Map(rerankApplied.order.map((path, i) => [path, i]))
-    return [...hits].sort((a, b) => (rank.get(a.path) ?? Infinity) - (rank.get(b.path) ?? Infinity))
   }
 
   const renderSearchHeading = () => {
